@@ -1,4 +1,4 @@
-export const ASSET_VERSION = "sr-9600-voice-switch-stateful-fade";
+export const ASSET_VERSION = "sr-9600-voice2-default-legacy-check";
 export const DISPLAY_MAX_FREQUENCY = 4800;
 
 export const INPUT_SOURCES = {
@@ -10,8 +10,10 @@ export type InputSource = (typeof INPUT_SOURCES)[keyof typeof INPUT_SOURCES];
 
 export const MODEL_OPTIONS = [
   { value: 0, label: "CW" },
-  { value: 1, label: "Voice" },
+  { value: 2, label: "Voice" },
 ] as const;
+
+export type ModelId = (typeof MODEL_OPTIONS)[number]["value"];
 
 export const dbFromRms = (rms: number): number => {
   if (!Number.isFinite(rms) || rms <= 0.000001) return -Infinity;

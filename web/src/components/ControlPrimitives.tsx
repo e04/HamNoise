@@ -190,8 +190,8 @@ export const AudioSelectControl = ({
               outline: "none",
             }}
           >
-            {data.map((option) => (
-              <option key={option.value} value={option.value} style={audioSelectOptionStyle}>
+            {data.map((option, index) => (
+              <option key={`${option.value}:${index}`} value={option.value} style={audioSelectOptionStyle}>
                 {option.label}
               </option>
             ))}

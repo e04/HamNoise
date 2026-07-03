@@ -218,18 +218,7 @@ class DenoiseWorklet extends AudioWorkletProcessor {
       }
 
       this.denoiseRate = this.exports.denoise_web_sample_rate();
-      this.hopLength = this.exports.denoise_web_hop_length();
-      this.inputBins = this.exports.denoise_web_input_bins();
-      this.gains = new Float32Array(this.inputBins);
-      this.resampleInput = new Float32Array(this.hopLength);
-
-      const memory = this.exports.memory;
-      const inputPtr = this.exports.denoise_web_input_ptr();
-      const outputPtr = this.exports.denoise_web_output_ptr();
-      const gainsPtr = this.exports.denoise_web_gains_ptr();
-      this.inputHop = new Float32Array(memory.buffer, inputPtr, this.hopLength);
-      this.outputHop = new Float32Array(memory.buffer, outputPtr, this.hopLength);
-      this.gainsView = new Float32Array(memory.buffer, gainsPtr, this.inputBins);
+      this.refreshWasmViews();
       this.downsampler = new SincResampler(
         sampleRate,
         this.denoiseRate,
@@ -278,6 +267,8 @@ class DenoiseWorklet extends AudioWorkletProcessor {
           if (status !== 0) {
             this.port.postMessage({ type: "error", message: `model select failed: ${status}` });
           } else {
+            this.refreshWasmViews();
+            this.resetStreamingState();
             this.startModelFade();
           }
         }
@@ -298,6 +289,37 @@ class DenoiseWorklet extends AudioWorkletProcessor {
     this.modelFadeSamples = this.calculateModelFadeSamples();
     this.modelFadeRemaining = this.modelFadeSamples;
     this.gains.fill(0);
+  }
+
+  refreshWasmViews() {
+    this.denoiseRate = this.exports.denoise_web_sample_rate();
+    this.hopLength = this.exports.denoise_web_hop_length();
+    this.inputBins = this.exports.denoise_web_input_bins();
+    this.gains = new Float32Array(this.inputBins);
+    this.resampleInput = new Float32Array(this.hopLength);
+
+    const memory = this.exports.memory;
+    const inputPtr = this.exports.denoise_web_input_ptr();
+    const outputPtr = this.exports.denoise_web_output_ptr();
+    const gainsPtr = this.exports.denoise_web_gains_ptr();
+    this.inputHop = new Float32Array(memory.buffer, inputPtr, this.hopLength);
+    this.outputHop = new Float32Array(memory.buffer, outputPtr, this.hopLength);
+    this.gainsView = new Float32Array(memory.buffer, gainsPtr, this.inputBins);
+    this.hopFill = 0;
+  }
+
+  resetStreamingState() {
+    this.downsampler.reset();
+    this.upsampler.reset();
+    this.scopeUpsampler.reset();
+    this.outputQueue.clear();
+    this.scopeOutputQueue.clear();
+    this.outputPrimed = false;
+    this.outputLatencySamples = this.calculateOutputLatencySamples();
+    this.outputRampSamples = this.calculateOutputRampSamples();
+    this.outputRampRemaining = 0;
+    this.modelFadeSamples = this.calculateModelFadeSamples();
+    this.lastOutputSample = 0;
   }
 
   appendScopeSample(target, value) {

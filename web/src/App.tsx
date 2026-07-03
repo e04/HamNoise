@@ -47,6 +47,11 @@ function sourceLabel(source: (typeof SOURCE_ORDER)[number]): string {
   return "FILE";
 }
 
+function nextModelId(modelId: (typeof MODEL_OPTIONS)[number]["value"]) {
+  const currentIndex = MODEL_OPTIONS.findIndex((option) => option.value === modelId);
+  return MODEL_OPTIONS[(currentIndex + 1) % MODEL_OPTIONS.length].value;
+}
+
 function App() {
   const denoise = useDenoise();
   const {
@@ -65,6 +70,8 @@ function App() {
     setOutputDeviceId,
     modelId,
     setModelId,
+    legacyVoice,
+    setLegacyVoice,
     wet,
     setWet,
     gain,
@@ -124,8 +131,37 @@ function App() {
               <SquareControlButton
                 title="MODEL"
                 valueLabel={modelLabel}
-                onClick={() => setModelId(modelId === 0 ? 1 : 0)}
+                onClick={() => setModelId(nextModelId(modelId))}
               />
+              {modelId === 2 ? (
+                <Box
+                  component="label"
+                  style={{
+                    minHeight: 80,
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 8,
+                    padding: "0 4px",
+                    cursor: "pointer",
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    aria-label="LEGACY"
+                    checked={legacyVoice}
+                    onChange={(event) => setLegacyVoice(event.currentTarget.checked)}
+                    style={{
+                      width: 18,
+                      height: 18,
+                      margin: 0,
+                      accentColor: "var(--mantine-color-gray-5)",
+                    }}
+                  />
+                  <Text size="sm" fw={700} c="gray.3">
+                    LEGACY
+                  </Text>
+                </Box>
+              ) : null}
             </Flex>
 
             <Flex gap="sm" wrap="wrap">

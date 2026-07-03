@@ -5,13 +5,22 @@ import {
   type MeterMessage,
 } from "../audio/denoiseEngine";
 import { WaterfallScope } from "../audio/waterfallScope";
-import { INPUT_SOURCES, dbFromRms, meterWidth, type InputSource } from "../audio/const";
+import {
+  INPUT_SOURCES,
+  MODEL_OPTIONS,
+  dbFromRms,
+  meterWidth,
+  type InputSource,
+  type ModelId,
+} from "../audio/const";
 import { usePersistedState } from "./usePersistedState";
 
 const isInputSource = (value: unknown): value is InputSource =>
   value === INPUT_SOURCES.microphone || value === INPUT_SOURCES.audioFile;
 const isString = (value: unknown): value is string => typeof value === "string";
-const isModelId = (value: unknown): value is number => value === 0 || value === 1;
+const isModelId = (value: unknown): value is ModelId =>
+  MODEL_OPTIONS.some((option) => option.value === value);
+const isBoolean = (value: unknown): value is boolean => typeof value === "boolean";
 const isUnitRange = (value: unknown): value is number =>
   typeof value === "number" && value >= 0 && value <= 1;
 const isGainRange = (value: unknown): value is number =>
@@ -39,9 +48,11 @@ export function useDenoise() {
   );
   const [inputDeviceId, setInputDeviceId] = usePersistedState("inputDeviceId", "", isString);
   const [outputDeviceId, setOutputDeviceId] = usePersistedState("outputDeviceId", "", isString);
-  const [modelId, setModelId] = usePersistedState<number>("modelId", 0, isModelId);
+  const [modelId, setModelId] = usePersistedState<ModelId>("modelId", 0, isModelId);
+  const [legacyVoice, setLegacyVoice] = usePersistedState<boolean>("legacyVoice", false, isBoolean);
   const [wet, setWet] = usePersistedState<number>("wet", 1, isUnitRange);
   const [gain, setGain] = usePersistedState<number>("gain", 1, isGainRange);
+  const effectiveModelId = modelId === 2 && legacyVoice ? 1 : modelId;
 
   // Create the engine once. It captures the initial persisted values; later
   // changes are pushed through the sync effects below.
@@ -70,7 +81,7 @@ export function useDenoise() {
         outputDeviceId,
         inputFile,
         // Denoising is always on; the worklet still expects an `enabled` flag.
-        params: { enabled: true, wet, gain, modelId },
+        params: { enabled: true, wet, gain, modelId: effectiveModelId },
       },
     );
     engineRef.current = engine;
@@ -93,8 +104,8 @@ export function useDenoise() {
   }, []);
 
   useEffect(() => {
-    engineRef.current?.setParams({ enabled: true, wet, gain, modelId });
-  }, [wet, gain, modelId]);
+    engineRef.current?.setParams({ enabled: true, wet, gain, modelId: effectiveModelId });
+  }, [wet, gain, effectiveModelId]);
 
   useEffect(() => {
     engineRef.current?.setSource(source);
@@ -138,6 +149,8 @@ export function useDenoise() {
     setOutputDeviceId,
     modelId,
     setModelId,
+    legacyVoice,
+    setLegacyVoice,
     wet,
     setWet,
     gain,

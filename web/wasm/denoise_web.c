@@ -5,16 +5,22 @@
 #include "denoise_audio.h"
 #include "cw_model_weights.h"
 #include "voice_model_weights.h"
+#include "v2/voice_v2_engine.h"
 
 enum {
     DENOISE_WEB_MODEL_CW = 0,
     DENOISE_WEB_MODEL_VOICE_REDUCTION = 1,
+    DENOISE_WEB_MODEL_VOICE_V2 = 2,
+    DENOISE_WEB_MAX_HOP_LENGTH = DENOISE_HOP_LENGTH,
+    DENOISE_WEB_MAX_INPUT_BINS = 193,
+    DENOISE_WEB_VOICE_V2_HOP_LENGTH = 96,
+    DENOISE_WEB_VOICE_V2_INPUT_BINS = 193,
 };
 
 static denoise_stream_t g_stream;
-static float g_input_hop[DENOISE_HOP_LENGTH];
-static float g_output_hop[DENOISE_HOP_LENGTH];
-static float g_last_gains[DENOISE_INPUT_BINS];
+static float g_input_hop[DENOISE_WEB_MAX_HOP_LENGTH];
+static float g_output_hop[DENOISE_WEB_MAX_HOP_LENGTH];
+static float g_last_gains[DENOISE_WEB_MAX_INPUT_BINS];
 static int g_initialized;
 static int g_model_id = DENOISE_WEB_MODEL_CW;
 
@@ -41,7 +47,11 @@ int denoise_web_init(void)
     if (cw_status != 0) {
         return cw_status;
     }
-    return denoise_model_validate(&k_voice_reduction_model);
+    const int voice_status = denoise_model_validate(&k_voice_reduction_model);
+    if (voice_status != 0) {
+        return voice_status;
+    }
+    return voice_v2_init();
 }
 
 void denoise_web_reset(void)
@@ -54,6 +64,7 @@ void denoise_web_reset(void)
     memset(g_input_hop, 0, sizeof(g_input_hop));
     memset(g_output_hop, 0, sizeof(g_output_hop));
     memset(g_last_gains, 0, sizeof(g_last_gains));
+    voice_v2_reset();
 }
 
 float *denoise_web_input_ptr(void)
@@ -73,7 +84,9 @@ float *denoise_web_gains_ptr(void)
 
 int denoise_web_set_model(int model_id)
 {
-    if (model_id != DENOISE_WEB_MODEL_CW && model_id != DENOISE_WEB_MODEL_VOICE_REDUCTION) {
+    if (model_id != DENOISE_WEB_MODEL_CW &&
+        model_id != DENOISE_WEB_MODEL_VOICE_REDUCTION &&
+        model_id != DENOISE_WEB_MODEL_VOICE_V2) {
         return -1;
     }
     if (g_model_id == model_id) {
@@ -82,6 +95,10 @@ int denoise_web_set_model(int model_id)
     g_model_id = model_id;
     if (g_initialized) {
         denoise_gru_reset(&g_stream.gru);
+        voice_v2_reset();
+    }
+    if (g_model_id == DENOISE_WEB_MODEL_VOICE_V2) {
+        return voice_v2_init();
     }
     return denoise_model_validate(denoise_web_current_model());
 }
@@ -95,13 +112,17 @@ int denoise_web_process_hop(int enabled)
         }
     }
 
+    if (g_model_id == DENOISE_WEB_MODEL_VOICE_V2) {
+        return voice_v2_process_hop(enabled, g_input_hop, g_output_hop, g_last_gains);
+    }
+
     if (!enabled) {
         bool produced = false;
         const int status = denoise_stream_process_hop_bandpass(&g_stream, g_input_hop, g_output_hop, &produced);
         if (status != 0) {
             return status;
         }
-        memcpy(g_last_gains, g_stream.gains, sizeof(g_last_gains));
+        memcpy(g_last_gains, g_stream.gains, DENOISE_INPUT_BINS * sizeof(float));
         return produced ? 1 : 0;
     }
 
@@ -116,7 +137,7 @@ int denoise_web_process_hop(int enabled)
     if (status != 0) {
         return status;
     }
-    memcpy(g_last_gains, g_stream.gains, sizeof(g_last_gains));
+    memcpy(g_last_gains, g_stream.gains, DENOISE_INPUT_BINS * sizeof(float));
     return produced ? 1 : 0;
 }
 
@@ -127,10 +148,16 @@ int denoise_web_sample_rate(void)
 
 int denoise_web_hop_length(void)
 {
+    if (g_model_id == DENOISE_WEB_MODEL_VOICE_V2) {
+        return DENOISE_WEB_VOICE_V2_HOP_LENGTH;
+    }
     return DENOISE_HOP_LENGTH;
 }
 
 int denoise_web_input_bins(void)
 {
+    if (g_model_id == DENOISE_WEB_MODEL_VOICE_V2) {
+        return DENOISE_WEB_VOICE_V2_INPUT_BINS;
+    }
     return DENOISE_INPUT_BINS;
 }

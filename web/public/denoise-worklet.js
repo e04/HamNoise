@@ -160,6 +160,8 @@ class DenoiseWorklet extends AudioWorkletProcessor {
     this.resampleInput = new Float32Array(this.hopLength);
     this.outputQueue = new Fifo(Math.max(16384, Math.ceil(sampleRate * 2)));
     this.scopeOutputQueue = new Fifo(Math.max(16384, Math.ceil(sampleRate * 2)));
+    this.dryDelayQueue = new Fifo(16384);
+    this.dryDelaySamples = 0;
     this.downsampler = new SincResampler(
       sampleRate,
       this.denoiseRate,
@@ -239,6 +241,7 @@ class DenoiseWorklet extends AudioWorkletProcessor {
       );
       this.outputQueue.clear();
       this.scopeOutputQueue.clear();
+      this.resetDryDelay();
       this.outputPrimed = false;
       this.outputLatencySamples = this.calculateOutputLatencySamples();
       this.outputRampSamples = this.calculateOutputRampSamples();
@@ -306,6 +309,9 @@ class DenoiseWorklet extends AudioWorkletProcessor {
     this.outputHop = new Float32Array(memory.buffer, outputPtr, this.hopLength);
     this.gainsView = new Float32Array(memory.buffer, gainsPtr, this.inputBins);
     this.hopFill = 0;
+    this.dryDelaySamples = this.calculateDryDelaySamples();
+    this.dryDelayQueue = new Fifo(Math.max(16384, this.dryDelaySamples + (this.hopLength * 4)));
+    this.resetDryDelay();
   }
 
   resetStreamingState() {
@@ -314,12 +320,32 @@ class DenoiseWorklet extends AudioWorkletProcessor {
     this.scopeUpsampler.reset();
     this.outputQueue.clear();
     this.scopeOutputQueue.clear();
+    this.resetDryDelay();
     this.outputPrimed = false;
     this.outputLatencySamples = this.calculateOutputLatencySamples();
     this.outputRampSamples = this.calculateOutputRampSamples();
     this.outputRampRemaining = 0;
     this.modelFadeSamples = this.calculateModelFadeSamples();
     this.lastOutputSample = 0;
+  }
+
+  calculateDryDelaySamples() {
+    const latencyHops = this.exports.denoise_web_algorithmic_latency_hops();
+    return Math.max(0, Math.trunc(latencyHops) * this.hopLength);
+  }
+
+  resetDryDelay() {
+    this.dryDelayQueue.clear();
+    for (let i = 0; i < this.dryDelaySamples; i += 1) {
+      this.dryDelayQueue.push(0);
+    }
+  }
+
+  nextDelayedDrySample(sample) {
+    if (this.dryDelaySamples <= 0) return sample;
+    const delayed = this.dryDelayQueue.shift();
+    this.dryDelayQueue.push(sample);
+    return delayed;
   }
 
   appendScopeSample(target, value) {
@@ -360,7 +386,7 @@ class DenoiseWorklet extends AudioWorkletProcessor {
       this.gains.set(this.gainsView);
       const resampleInput = this.resampleInput;
       for (let i = 0; i < this.hopLength; i += 1) {
-        const dry = this.inputHop[i];
+        const dry = this.nextDelayedDrySample(this.inputHop[i]);
         const processed = produced ? this.outputHop[i] : 0;
         const modelFade = this.nextModelFadeGain();
         resampleInput[i] = this.enabled ? dry + (processed - dry) * this.wet * modelFade : dry;

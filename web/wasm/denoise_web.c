@@ -16,6 +16,8 @@ enum {
     DENOISE_WEB_MAX_INPUT_BINS = 193,
     DENOISE_WEB_VOICE_V2_HOP_LENGTH = 96,
     DENOISE_WEB_VOICE_V2_INPUT_BINS = 193,
+    DENOISE_WEB_CLASSIC_LATENCY_HOPS = ((DENOISE_FFT_LENGTH + DENOISE_HOP_LENGTH - 1) / DENOISE_HOP_LENGTH) - 1,
+    DENOISE_WEB_VOICE_V2_LATENCY_HOPS = 3,
 };
 
 static denoise_stream_t g_stream;
@@ -174,4 +176,12 @@ int denoise_web_input_bins(void)
         return DENOISE_WEB_VOICE_V2_INPUT_BINS;
     }
     return DENOISE_INPUT_BINS;
+}
+
+int denoise_web_algorithmic_latency_hops(void)
+{
+    if (g_model_id == DENOISE_WEB_MODEL_VOICE_V2 || g_model_id == DENOISE_WEB_MODEL_CW_V2) {
+        return DENOISE_WEB_VOICE_V2_LATENCY_HOPS;
+    }
+    return DENOISE_WEB_CLASSIC_LATENCY_HOPS;
 }

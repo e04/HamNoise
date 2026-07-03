@@ -28,6 +28,7 @@ EXPORTS=(
   -Wl,--export=denoise_web_sample_rate
   -Wl,--export=denoise_web_hop_length
   -Wl,--export=denoise_web_input_bins
+  -Wl,--export=denoise_web_algorithmic_latency_hops
 )
 
 emcc "${COMMON_FLAGS[@]}" -std=c11 -c wasm/denoise_web.c -o "$TMP_DIR/denoise_web.o"

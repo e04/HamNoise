@@ -49,10 +49,11 @@ export function useDenoise() {
   const [inputDeviceId, setInputDeviceId] = usePersistedState("inputDeviceId", "", isString);
   const [outputDeviceId, setOutputDeviceId] = usePersistedState("outputDeviceId", "", isString);
   const [modelId, setModelId] = usePersistedState<ModelId>("modelId", 0, isModelId);
+  const [legacyCw, setLegacyCw] = usePersistedState<boolean>("legacyCw", false, isBoolean);
   const [legacyVoice, setLegacyVoice] = usePersistedState<boolean>("legacyVoice", false, isBoolean);
   const [wet, setWet] = usePersistedState<number>("wet", 1, isUnitRange);
   const [gain, setGain] = usePersistedState<number>("gain", 1, isGainRange);
-  const effectiveModelId = modelId === 2 && legacyVoice ? 1 : modelId;
+  const effectiveModelId = modelId === 0 && !legacyCw ? 3 : modelId === 2 && legacyVoice ? 1 : modelId;
 
   // Create the engine once. It captures the initial persisted values; later
   // changes are pushed through the sync effects below.
@@ -149,6 +150,8 @@ export function useDenoise() {
     setOutputDeviceId,
     modelId,
     setModelId,
+    legacyCw,
+    setLegacyCw,
     legacyVoice,
     setLegacyVoice,
     wet,

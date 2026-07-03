@@ -11,6 +11,7 @@ enum {
     DENOISE_WEB_MODEL_CW = 0,
     DENOISE_WEB_MODEL_VOICE_REDUCTION = 1,
     DENOISE_WEB_MODEL_VOICE_V2 = 2,
+    DENOISE_WEB_MODEL_CW_V2 = 3,
     DENOISE_WEB_MAX_HOP_LENGTH = DENOISE_HOP_LENGTH,
     DENOISE_WEB_MAX_INPUT_BINS = 193,
     DENOISE_WEB_VOICE_V2_HOP_LENGTH = 96,
@@ -51,7 +52,11 @@ int denoise_web_init(void)
     if (voice_status != 0) {
         return voice_status;
     }
-    return voice_v2_init();
+    const int voice_v2_status = voice_v2_init();
+    if (voice_v2_status != 0) {
+        return voice_v2_status;
+    }
+    return cw_v2_init();
 }
 
 void denoise_web_reset(void)
@@ -65,6 +70,7 @@ void denoise_web_reset(void)
     memset(g_output_hop, 0, sizeof(g_output_hop));
     memset(g_last_gains, 0, sizeof(g_last_gains));
     voice_v2_reset();
+    cw_v2_reset();
 }
 
 float *denoise_web_input_ptr(void)
@@ -86,7 +92,8 @@ int denoise_web_set_model(int model_id)
 {
     if (model_id != DENOISE_WEB_MODEL_CW &&
         model_id != DENOISE_WEB_MODEL_VOICE_REDUCTION &&
-        model_id != DENOISE_WEB_MODEL_VOICE_V2) {
+        model_id != DENOISE_WEB_MODEL_VOICE_V2 &&
+        model_id != DENOISE_WEB_MODEL_CW_V2) {
         return -1;
     }
     if (g_model_id == model_id) {
@@ -96,9 +103,13 @@ int denoise_web_set_model(int model_id)
     if (g_initialized) {
         denoise_gru_reset(&g_stream.gru);
         voice_v2_reset();
+        cw_v2_reset();
     }
     if (g_model_id == DENOISE_WEB_MODEL_VOICE_V2) {
         return voice_v2_init();
+    }
+    if (g_model_id == DENOISE_WEB_MODEL_CW_V2) {
+        return cw_v2_init();
     }
     return denoise_model_validate(denoise_web_current_model());
 }
@@ -114,6 +125,9 @@ int denoise_web_process_hop(int enabled)
 
     if (g_model_id == DENOISE_WEB_MODEL_VOICE_V2) {
         return voice_v2_process_hop(enabled, g_input_hop, g_output_hop, g_last_gains);
+    }
+    if (g_model_id == DENOISE_WEB_MODEL_CW_V2) {
+        return cw_v2_process_hop(enabled, g_input_hop, g_output_hop, g_last_gains);
     }
 
     if (!enabled) {
@@ -148,7 +162,7 @@ int denoise_web_sample_rate(void)
 
 int denoise_web_hop_length(void)
 {
-    if (g_model_id == DENOISE_WEB_MODEL_VOICE_V2) {
+    if (g_model_id == DENOISE_WEB_MODEL_VOICE_V2 || g_model_id == DENOISE_WEB_MODEL_CW_V2) {
         return DENOISE_WEB_VOICE_V2_HOP_LENGTH;
     }
     return DENOISE_HOP_LENGTH;
@@ -156,7 +170,7 @@ int denoise_web_hop_length(void)
 
 int denoise_web_input_bins(void)
 {
-    if (g_model_id == DENOISE_WEB_MODEL_VOICE_V2) {
+    if (g_model_id == DENOISE_WEB_MODEL_VOICE_V2 || g_model_id == DENOISE_WEB_MODEL_CW_V2) {
         return DENOISE_WEB_VOICE_V2_INPUT_BINS;
     }
     return DENOISE_INPUT_BINS;

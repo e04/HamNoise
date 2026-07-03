@@ -70,6 +70,8 @@ function App() {
     setOutputDeviceId,
     modelId,
     setModelId,
+    legacyCw,
+    setLegacyCw,
     legacyVoice,
     setLegacyVoice,
     wet,
@@ -85,6 +87,8 @@ function App() {
   const isMicrophone = source === INPUT_SOURCES.microphone;
   const isAudioFile = source === INPUT_SOURCES.audioFile;
   const modelLabel = MODEL_OPTIONS.find((option) => option.value === modelId)?.label ?? "CW";
+  const legacyEnabled = modelId === 0 ? legacyCw : legacyVoice;
+  const setLegacyEnabled = modelId === 0 ? setLegacyCw : setLegacyVoice;
   const canStart = supported && (!isAudioFile || Boolean(inputFileName));
 
   useScreenWakeLock(running);
@@ -133,7 +137,7 @@ function App() {
                 valueLabel={modelLabel}
                 onClick={() => setModelId(nextModelId(modelId))}
               />
-              {modelId === 2 ? (
+              {modelId === 0 || modelId === 2 ? (
                 <Box
                   component="label"
                   style={{
@@ -148,8 +152,8 @@ function App() {
                   <input
                     type="checkbox"
                     aria-label="LEGACY"
-                    checked={legacyVoice}
-                    onChange={(event) => setLegacyVoice(event.currentTarget.checked)}
+                    checked={legacyEnabled}
+                    onChange={(event) => setLegacyEnabled(event.currentTarget.checked)}
                     style={{
                       width: 18,
                       height: 18,

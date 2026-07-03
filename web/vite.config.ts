@@ -2,9 +2,9 @@ import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import { VitePWA } from "vite-plugin-pwa";
 
-// The denoise AudioWorklet (`public/denoise-worklet.js`) and the standalone
-// WebAssembly module (`public/denoise.wasm`) are served as-is from `public/`,
-// so they are reachable under the configured base in both dev and build.
+// The denoise AudioWorklet and standalone WebAssembly modules are served as-is
+// from `public/`, so they are reachable under the configured base in both dev
+// and build.
 export default defineConfig({
   plugins: [
     react(),
@@ -45,7 +45,8 @@ export default defineConfig({
       },
       workbox: {
         // Precache the full app shell, fonts and the WASM/worklet so it runs
-        // fully offline. The .wasm module is ~400 KB, so lift the size cap.
+        // fully offline. The model-bearing .wasm modules are large, so lift
+        // the size cap.
         globPatterns: ["**/*.{js,css,html,svg,png,woff,woff2,wasm}"],
         navigateFallback: "index.html",
         maximumFileSizeToCacheInBytes: 30 * 1024 * 1024,

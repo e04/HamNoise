@@ -5,8 +5,12 @@
 #include <cstddef>
 #include <cstring>
 
+#if DENOISE_WEB_TARGET_CW
 #include "cw_v2_model_weights.h"
+#endif
+#if DENOISE_WEB_TARGET_VOICE
 #include "voice_v2_model_weights.h"
+#endif
 
 #ifdef __wasm_simd128__
 #include <wasm_simd128.h>
@@ -14,13 +18,31 @@
 
 namespace {
 
+#if DENOISE_WEB_TARGET_VOICE && DENOISE_WEB_TARGET_CW
 static_assert(V2_SAMPLE_RATE == CW_V2_SAMPLE_RATE, "v2 models must share sample rate");
 static_assert(V2_N_FFT == CW_V2_N_FFT, "v2 models must share FFT length");
 static_assert(V2_HOP == CW_V2_HOP, "v2 models must share hop length");
 static_assert(V2_BINS == CW_V2_BINS, "v2 models must share bin count");
+#endif
+
+#if DENOISE_WEB_TARGET_VOICE
+constexpr int kBsrnnSampleRate = V2_SAMPLE_RATE;
+constexpr int kBsrnnNfft = V2_N_FFT;
+constexpr int kBsrnnHop = V2_HOP;
+constexpr int kBsrnnBins = V2_BINS;
+#elif DENOISE_WEB_TARGET_CW
+constexpr int kBsrnnSampleRate = CW_V2_SAMPLE_RATE;
+constexpr int kBsrnnNfft = CW_V2_N_FFT;
+constexpr int kBsrnnHop = CW_V2_HOP;
+constexpr int kBsrnnBins = CW_V2_BINS;
+#else
+#error "At least one denoise web target must be enabled"
+#endif
+
+static_assert(kBsrnnSampleRate == 9600, "v2 models must use the web denoise sample rate");
 
 constexpr float kPi = 3.14159265358979323846f;
-constexpr int kContext = V2_N_FFT - V2_HOP;
+constexpr int kContext = kBsrnnNfft - kBsrnnHop;
 constexpr int kMaxHidden = 96;
 constexpr int kMaxBandHidden = kMaxHidden / 2;
 constexpr int kMaxBands = 48;
@@ -77,22 +99,23 @@ struct BsrnnWeights {
 
 struct BsrnnState {
     bool initialized = false;
-    float window[V2_N_FFT]{};
-    float cos_table[V2_BINS][V2_N_FFT]{};
-    float sin_table[V2_BINS][V2_N_FFT]{};
-    float input_frame[V2_N_FFT]{};
-    float spec_re[V2_BINS]{};
-    float spec_im[V2_BINS]{};
-    float enhanced_re[V2_BINS]{};
-    float enhanced_im[V2_BINS]{};
-    float ola[V2_N_FFT]{};
-    float ola_norm[V2_N_FFT]{};
+    float window[kBsrnnNfft]{};
+    float cos_table[kBsrnnBins][kBsrnnNfft]{};
+    float sin_table[kBsrnnBins][kBsrnnNfft]{};
+    float input_frame[kBsrnnNfft]{};
+    float spec_re[kBsrnnBins]{};
+    float spec_im[kBsrnnBins]{};
+    float enhanced_re[kBsrnnBins]{};
+    float enhanced_im[kBsrnnBins]{};
+    float ola[kBsrnnNfft]{};
+    float ola_norm[kBsrnnNfft]{};
     float encoded[kMaxBands][kMaxHidden]{};
     float time_h[kMaxBlocks][kMaxBands][kMaxHidden]{};
     float time_c[kMaxBlocks][kMaxBands][kMaxHidden]{};
-    float gains[V2_BINS]{};
+    float gains[kBsrnnBins]{};
 };
 
+#if DENOISE_WEB_TARGET_VOICE
 const BsrnnWeights kVoiceWeights = {
     V2_BANDS,
     V2_HIDDEN,
@@ -130,7 +153,9 @@ const BsrnnWeights kVoiceWeights = {
     v2_decoder_proj_weight,
     v2_decoder_proj_bias,
 };
+#endif
 
+#if DENOISE_WEB_TARGET_CW
 const BsrnnWeights kCwWeights = {
     CW_V2_BANDS,
     CW_V2_HIDDEN,
@@ -168,9 +193,14 @@ const BsrnnWeights kCwWeights = {
     cw_v2_decoder_proj_weight,
     cw_v2_decoder_proj_bias,
 };
+#endif
 
+#if DENOISE_WEB_TARGET_VOICE
 BsrnnState g_voice_state;
+#endif
+#if DENOISE_WEB_TARGET_CW
 BsrnnState g_cw_state;
+#endif
 
 inline float sigmoid(float x)
 {
@@ -262,12 +292,12 @@ void lstm_step(
 
 void make_tables(BsrnnState &state)
 {
-    for (int n = 0; n < V2_N_FFT; ++n) {
-        state.window[n] = 0.5f - (0.5f * std::cos((2.0f * kPi * static_cast<float>(n)) / static_cast<float>(V2_N_FFT)));
+    for (int n = 0; n < kBsrnnNfft; ++n) {
+        state.window[n] = 0.5f - (0.5f * std::cos((2.0f * kPi * static_cast<float>(n)) / static_cast<float>(kBsrnnNfft)));
     }
-    for (int bin = 0; bin < V2_BINS; ++bin) {
-        for (int n = 0; n < V2_N_FFT; ++n) {
-            const float angle = (2.0f * kPi * static_cast<float>(bin * n)) / static_cast<float>(V2_N_FFT);
+    for (int bin = 0; bin < kBsrnnBins; ++bin) {
+        for (int n = 0; n < kBsrnnNfft; ++n) {
+            const float angle = (2.0f * kPi * static_cast<float>(bin * n)) / static_cast<float>(kBsrnnNfft);
             state.cos_table[bin][n] = std::cos(angle);
             state.sin_table[bin][n] = std::sin(angle);
         }
@@ -276,10 +306,10 @@ void make_tables(BsrnnState &state)
 
 void analyze_frame(BsrnnState &state)
 {
-    for (int bin = 0; bin < V2_BINS; ++bin) {
+    for (int bin = 0; bin < kBsrnnBins; ++bin) {
         float re = 0.0f;
         float im = 0.0f;
-        for (int n = 0; n < V2_N_FFT; ++n) {
+        for (int n = 0; n < kBsrnnNfft; ++n) {
             const float value = state.input_frame[n] * state.window[n];
             re += value * state.cos_table[bin][n];
             im -= value * state.sin_table[bin][n];
@@ -291,17 +321,17 @@ void analyze_frame(BsrnnState &state)
 
 void synthesize_frame(BsrnnState &state, float *frame_out)
 {
-    for (int n = 0; n < V2_N_FFT; ++n) {
+    for (int n = 0; n < kBsrnnNfft; ++n) {
         float value = state.enhanced_re[0];
-        for (int bin = 1; bin < V2_BINS - 1; ++bin) {
+        for (int bin = 1; bin < kBsrnnBins - 1; ++bin) {
             value += 2.0f * (
                 (state.enhanced_re[bin] * state.cos_table[bin][n]) -
                 (state.enhanced_im[bin] * state.sin_table[bin][n])
             );
         }
-        value += (state.enhanced_re[V2_BINS - 1] * state.cos_table[V2_BINS - 1][n]) -
-            (state.enhanced_im[V2_BINS - 1] * state.sin_table[V2_BINS - 1][n]);
-        frame_out[n] = (value / static_cast<float>(V2_N_FFT)) * state.window[n];
+        value += (state.enhanced_re[kBsrnnBins - 1] * state.cos_table[kBsrnnBins - 1][n]) -
+            (state.enhanced_im[kBsrnnBins - 1] * state.sin_table[kBsrnnBins - 1][n]);
+        frame_out[n] = (value / static_cast<float>(kBsrnnNfft)) * state.window[n];
     }
 }
 
@@ -446,7 +476,7 @@ float mask_gain(const BsrnnWeights &weights, float magnitude)
 void decode_mask_and_apply(BsrnnState &state, const BsrnnWeights &weights, int enabled)
 {
     if (!enabled) {
-        for (int bin = 0; bin < V2_BINS; ++bin) {
+        for (int bin = 0; bin < kBsrnnBins; ++bin) {
             state.enhanced_re[bin] = state.spec_re[bin];
             state.enhanced_im[bin] = state.spec_im[bin];
             state.gains[bin] = 1.0f;
@@ -543,31 +573,32 @@ int bsrnn_process_hop(BsrnnState &state, const BsrnnWeights &weights, int enable
         return status;
     }
 
-    shift_left(state.input_frame, V2_N_FFT, V2_HOP);
-    std::memcpy(state.input_frame + kContext, input_hop, V2_HOP * sizeof(float));
+    shift_left(state.input_frame, kBsrnnNfft, kBsrnnHop);
+    std::memcpy(state.input_frame + kContext, input_hop, kBsrnnHop * sizeof(float));
 
     analyze_frame(state);
     process_model_frame(state, weights, enabled != 0);
 
-    float frame_out[V2_N_FFT];
+    float frame_out[kBsrnnNfft];
     synthesize_frame(state, frame_out);
-    for (int i = 0; i < V2_N_FFT; ++i) {
+    for (int i = 0; i < kBsrnnNfft; ++i) {
         state.ola[i] += frame_out[i];
         state.ola_norm[i] += state.window[i] * state.window[i];
     }
 
-    for (int i = 0; i < V2_HOP; ++i) {
+    for (int i = 0; i < kBsrnnHop; ++i) {
         output_hop[i] = (state.ola_norm[i] > kOlaEps) ? (state.ola[i] / state.ola_norm[i]) : 0.0f;
     }
-    std::memcpy(gains, state.gains, V2_BINS * sizeof(float));
+    std::memcpy(gains, state.gains, kBsrnnBins * sizeof(float));
 
-    shift_left(state.ola, V2_N_FFT, V2_HOP);
-    shift_left(state.ola_norm, V2_N_FFT, V2_HOP);
+    shift_left(state.ola, kBsrnnNfft, kBsrnnHop);
+    shift_left(state.ola_norm, kBsrnnNfft, kBsrnnHop);
     return 1;
 }
 
 } // namespace
 
+#if DENOISE_WEB_TARGET_VOICE
 extern "C" int voice_v2_init(void)
 {
     return bsrnn_init(g_voice_state);
@@ -582,7 +613,9 @@ extern "C" int voice_v2_process_hop(int enabled, const float *input_hop, float *
 {
     return bsrnn_process_hop(g_voice_state, kVoiceWeights, enabled, input_hop, output_hop, gains);
 }
+#endif
 
+#if DENOISE_WEB_TARGET_CW
 extern "C" int cw_v2_init(void)
 {
     return bsrnn_init(g_cw_state);
@@ -597,3 +630,4 @@ extern "C" int cw_v2_process_hop(int enabled, const float *input_hop, float *out
 {
     return bsrnn_process_hop(g_cw_state, kCwWeights, enabled, input_hop, output_hop, gains);
 }
+#endif

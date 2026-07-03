@@ -1,4 +1,4 @@
-export const ASSET_VERSION = "sr-9600-cw2-voice2-default";
+export const ASSET_VERSION = "sr-9600-split-cw-voice-wasm";
 export const DISPLAY_MAX_FREQUENCY = 4800;
 
 export const INPUT_SOURCES = {

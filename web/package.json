@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "build:wasm": "bash scripts/build-wasm.sh",
-    "clean:wasm": "rm -f public/denoise.wasm",
+    "clean:wasm": "rm -f public/denoise.wasm public/denoise-cw.wasm public/denoise-voice.wasm",
     "gen:icon": "node scripts/gen-icon.mjs",
     "dev": "vite",
     "build": "tsc -b && vite build",

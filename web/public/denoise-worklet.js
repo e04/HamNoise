@@ -144,7 +144,8 @@ class DenoiseWorklet extends AudioWorkletProcessor {
     this.enabled = true;
     this.wet = 1;
     this.gain = 1;
-    this.modelId = 0;
+    const initialModelId = Number(options?.processorOptions?.modelId);
+    this.modelId = Number.isInteger(initialModelId) ? initialModelId : 0;
     this.ready = false;
     this.error = null;
     this.denoiseRate = 9600;
@@ -199,7 +200,7 @@ class DenoiseWorklet extends AudioWorkletProcessor {
   async loadWasm() {
     try {
       if (!this.wasmBytes) {
-        throw new Error("denoise.wasm bytes were not provided");
+        throw new Error("denoise wasm bytes were not provided");
       }
       const result = await WebAssembly.instantiate(this.wasmBytes, {
         env: {

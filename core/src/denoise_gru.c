@@ -135,7 +135,43 @@ int denoise_model_validate(const denoise_model_t *model)
     if (model->max_gain <= 0.0f || model->layer_norm_eps <= 0.0f) {
         return -4;
     }
+    if (model->num_bands > 0U) {
+        if (model->encoder_size == 0U || model->encoder_size > DENOISE_INPUT_BINS) {
+            return -6;
+        }
+        if (model->band_widths == NULL || model->band_embed_dims == NULL ||
+            model->band_input_offsets == NULL || model->band_embed_offsets == NULL ||
+            model->band_encoder_weight == NULL || model->band_encoder_bias == NULL) {
+            return -7;
+        }
+        if (model->band_input_offsets[model->num_bands] != (int)model->input_bins ||
+            model->band_embed_offsets[model->num_bands] != (int)model->encoder_size) {
+            return -8;
+        }
+    }
     return 0;
+}
+
+static void denoise_band_encode(
+    const denoise_model_t *model,
+    const float *DENOISE_RESTRICT normalized,
+    float *DENOISE_RESTRICT encoded
+)
+{
+    const float *weight = model->band_encoder_weight;
+    const float *bias = model->band_encoder_bias;
+    for (uint32_t band = 0; band < model->num_bands; ++band) {
+        const size_t width = (size_t)model->band_widths[band];
+        const size_t embed = (size_t)model->band_embed_dims[band];
+        const float *band_input = normalized + model->band_input_offsets[band];
+        float *band_output = encoded + model->band_embed_offsets[band];
+        denoise_linear(weight, bias, band_input, embed, width, band_output);
+        for (size_t i = 0; i < embed; ++i) {
+            band_output[i] = denoise_silu(band_output[i]);
+        }
+        weight += embed * width;
+        bias += embed;
+    }
 }
 
 void denoise_gru_reset(denoise_gru_state_t *state)
@@ -171,12 +207,20 @@ int denoise_gru_step(
         state->input_norm
     );
 
+    const float *gru_input = state->input_norm;
+    size_t gru_input_size = DENOISE_INPUT_BINS;
+    if (model->num_bands > 0U) {
+        denoise_band_encode(model, state->input_norm, state->encoded);
+        gru_input = state->encoded;
+        gru_input_size = model->encoder_size;
+    }
+
     denoise_linear(
         model->gru_weight_ih,
         model->gru_bias_ih,
-        state->input_norm,
+        gru_input,
         DENOISE_GRU_GATES * DENOISE_HIDDEN_SIZE,
-        DENOISE_INPUT_BINS,
+        gru_input_size,
         state->gates_ih
     );
     denoise_linear(

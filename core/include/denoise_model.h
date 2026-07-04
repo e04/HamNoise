@@ -31,10 +31,21 @@ typedef struct {
     float max_gain;
     float layer_norm_eps;
 
+    /* Optional band-split front end (cw_denoise_gru_mask_bs). num_bands == 0
+     * disables it and the normalized features feed the GRU directly. */
+    uint32_t num_bands;
+    uint32_t encoder_size;            /* sum of band_embed_dims; GRU input size when num_bands > 0 */
+    const int *band_widths;           /* [num_bands] */
+    const int *band_embed_dims;       /* [num_bands] */
+    const int *band_input_offsets;    /* [num_bands + 1], cumulative widths ending at input_bins */
+    const int *band_embed_offsets;    /* [num_bands + 1], cumulative embed dims ending at encoder_size */
+    const float *band_encoder_weight; /* concatenated per-band [embed_dim, width] row-major blocks */
+    const float *band_encoder_bias;   /* concatenated per-band [embed_dim] blocks */
+
     const float *input_norm_weight;   /* [input_bins] */
     const float *input_norm_bias;     /* [input_bins] */
 
-    const float *gru_weight_ih;       /* [3 * hidden_size, input_bins], PyTorch gate order: reset, update, new */
+    const float *gru_weight_ih;       /* [3 * hidden_size, gru_input], PyTorch gate order: reset, update, new */
     const float *gru_weight_hh;       /* [3 * hidden_size, hidden_size], PyTorch gate order: reset, update, new */
     const float *gru_bias_ih;         /* [3 * hidden_size] */
     const float *gru_bias_hh;         /* [3 * hidden_size] */
@@ -46,6 +57,9 @@ typedef struct {
     const float *fc2_weight;          /* [input_bins, hidden_size] */
     const float *fc2_bias;            /* [input_bins] */
 } denoise_model_t;
+
+/* The band-split export writes the same struct; the band fields are simply populated. */
+typedef denoise_model_t denoise_model_bs_t;
 
 int denoise_model_validate(const denoise_model_t *model);
 

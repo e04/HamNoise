@@ -11,6 +11,7 @@ typedef struct {
     float hidden[DENOISE_HIDDEN_SIZE];
 
     float input_norm[DENOISE_INPUT_BINS];
+    float encoded[DENOISE_INPUT_BINS]; /* band-encoder output; encoder_size <= DENOISE_INPUT_BINS */
     float gates_ih[DENOISE_GRU_GATES * DENOISE_HIDDEN_SIZE];
     float gates_hh[DENOISE_GRU_GATES * DENOISE_HIDDEN_SIZE];
     float next_hidden[DENOISE_HIDDEN_SIZE];

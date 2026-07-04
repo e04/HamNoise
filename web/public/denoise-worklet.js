@@ -1,7 +1,9 @@
 const DOWNSAMPLE_FILTER_RADIUS = 128;
 const UPSAMPLE_FILTER_RADIUS = 16;
 const RENDER_QUANTUM_SAMPLES = 128;
-const OUTPUT_LATENCY_HOPS = 6;
+const DEFAULT_OUTPUT_LATENCY_MS = 90;
+const MIN_OUTPUT_LATENCY_MS = 15;
+const MAX_OUTPUT_LATENCY_MS = 120;
 const OUTPUT_RAMP_SECONDS = 0.03;
 const MODEL_FADE_SECONDS = 0.08;
 
@@ -146,6 +148,8 @@ class DenoiseWorklet extends AudioWorkletProcessor {
     this.gain = 1;
     const initialModelId = Number(options?.processorOptions?.modelId);
     this.modelId = Number.isInteger(initialModelId) ? initialModelId : 0;
+    const initialOutputLatencyMs = Number(options?.processorOptions?.outputLatencyMs);
+    this.outputLatencyMs = this.clampOutputLatencyMs(initialOutputLatencyMs);
     this.ready = false;
     this.error = null;
     this.denoiseRate = 9600;
@@ -263,6 +267,7 @@ class DenoiseWorklet extends AudioWorkletProcessor {
       this.enabled = Boolean(data.enabled);
       this.wet = Math.max(0, Math.min(1, Number(data.wet)));
       this.gain = Math.max(0, Math.min(2, Number(data.gain)));
+      this.setOutputLatencyMs(data.outputLatencyMs);
       const nextModelId = Number(data.modelId);
       if (Number.isInteger(nextModelId) && nextModelId !== this.modelId) {
         this.modelId = nextModelId;
@@ -286,6 +291,22 @@ class DenoiseWorklet extends AudioWorkletProcessor {
         inputScope: this.scopeInput.drain(),
         outputScope: this.scopeOutput.drain(),
       });
+    }
+  }
+
+  clampOutputLatencyMs(value) {
+    if (!Number.isFinite(value)) return DEFAULT_OUTPUT_LATENCY_MS;
+    return Math.max(MIN_OUTPUT_LATENCY_MS, Math.min(MAX_OUTPUT_LATENCY_MS, value));
+  }
+
+  setOutputLatencyMs(value) {
+    const nextLatencyMs = this.clampOutputLatencyMs(Number(value));
+    if (nextLatencyMs === this.outputLatencyMs) return;
+    this.outputLatencyMs = nextLatencyMs;
+    this.outputLatencySamples = this.calculateOutputLatencySamples();
+    if (this.outputQueue.length < this.outputLatencySamples) {
+      this.outputPrimed = false;
+      this.outputRampRemaining = 0;
     }
   }
 
@@ -354,10 +375,9 @@ class DenoiseWorklet extends AudioWorkletProcessor {
   }
 
   calculateOutputLatencySamples() {
-    const hopDurationSamples = (this.hopLength * sampleRate) / this.denoiseRate;
     return Math.max(
       RENDER_QUANTUM_SAMPLES * 2,
-      Math.ceil(hopDurationSamples * OUTPUT_LATENCY_HOPS)
+      Math.ceil(sampleRate * (this.outputLatencyMs / 1000))
     );
   }
 

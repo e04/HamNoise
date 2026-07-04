@@ -1,5 +1,9 @@
 export const ASSET_VERSION = "sr-9600-split-cw-voice-wasm";
 export const DISPLAY_MAX_FREQUENCY = 4800;
+export const DEFAULT_OUTPUT_BUFFER_MS = 90;
+export const MIN_OUTPUT_BUFFER_MS = 15;
+export const MAX_OUTPUT_BUFFER_MS = 120;
+export const OUTPUT_BUFFER_STEP_MS = 15;
 
 export const INPUT_SOURCES = {
   microphone: "microphone",

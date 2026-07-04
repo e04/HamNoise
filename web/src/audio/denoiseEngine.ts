@@ -6,6 +6,7 @@ export interface DenoiseParams {
   wet: number;
   gain: number;
   modelId: number;
+  outputLatencyMs: number;
 }
 
 export interface MeterMessage {
@@ -157,6 +158,7 @@ export class DenoiseEngine {
       wet: this.params.wet,
       gain: this.params.gain,
       modelId: this.params.modelId,
+      outputLatencyMs: this.params.outputLatencyMs,
     });
   }
 
@@ -206,7 +208,11 @@ export class DenoiseEngine {
       numberOfInputs: 1,
       numberOfOutputs: 1,
       outputChannelCount: [1],
-      processorOptions: { wasmBytes, modelId: this.params.modelId },
+      processorOptions: {
+        wasmBytes,
+        modelId: this.params.modelId,
+        outputLatencyMs: this.params.outputLatencyMs,
+      },
     });
     this.currentWasmTarget = wasmTarget;
     this.workletNode.port.onmessage = (event) => this.handleWorkletMessage(event);

@@ -1,6 +1,12 @@
 import { Box, Container, Flex, Stack, Text } from "@mantine/core";
 import { useDenoise } from "./hooks/useDenoise";
-import { INPUT_SOURCES, MODEL_OPTIONS } from "./audio/const";
+import {
+  INPUT_SOURCES,
+  MAX_OUTPUT_BUFFER_MS,
+  MIN_OUTPUT_BUFFER_MS,
+  MODEL_OPTIONS,
+  OUTPUT_BUFFER_STEP_MS,
+} from "./audio/const";
 import {
   AudioSelectControl,
   FileSelectControl,
@@ -70,14 +76,12 @@ function App() {
     setOutputDeviceId,
     modelId,
     setModelId,
-    legacyCw,
-    setLegacyCw,
-    legacyVoice,
-    setLegacyVoice,
     wet,
     setWet,
     gain,
     setGain,
+    outputBufferMs,
+    setOutputBufferMs,
     start,
     stop,
   } = denoise;
@@ -87,8 +91,6 @@ function App() {
   const isMicrophone = source === INPUT_SOURCES.microphone;
   const isAudioFile = source === INPUT_SOURCES.audioFile;
   const modelLabel = MODEL_OPTIONS.find((option) => option.value === modelId)?.label ?? "CW";
-  const legacyEnabled = modelId === 0 ? legacyCw : legacyVoice;
-  const setLegacyEnabled = modelId === 0 ? setLegacyCw : setLegacyVoice;
   const canStart = supported && (!isAudioFile || Boolean(inputFileName));
 
   useScreenWakeLock(running);
@@ -137,35 +139,6 @@ function App() {
                 valueLabel={modelLabel}
                 onClick={() => setModelId(nextModelId(modelId))}
               />
-              {modelId === 0 || modelId === 2 ? (
-                <Box
-                  component="label"
-                  style={{
-                    minHeight: 80,
-                    display: "flex",
-                    alignItems: "center",
-                    gap: 8,
-                    padding: "0 4px",
-                    cursor: "pointer",
-                  }}
-                >
-                  <input
-                    type="checkbox"
-                    aria-label="LEGACY"
-                    checked={legacyEnabled}
-                    onChange={(event) => setLegacyEnabled(event.currentTarget.checked)}
-                    style={{
-                      width: 18,
-                      height: 18,
-                      margin: 0,
-                      accentColor: "var(--mantine-color-gray-5)",
-                    }}
-                  />
-                  <Text size="sm" fw={700} c="gray.3">
-                    Use Legacy Model
-                  </Text>
-                </Box>
-              ) : null}
             </Flex>
 
             <Flex gap="sm" wrap="wrap">
@@ -219,6 +192,15 @@ function App() {
                 max={2}
                 step={0.01}
                 onChange={setGain}
+              />
+              <SliderControl
+                label="BUFFER"
+                valueLabel={`${Math.round(outputBufferMs)} ms`}
+                value={outputBufferMs}
+                min={MIN_OUTPUT_BUFFER_MS}
+                max={MAX_OUTPUT_BUFFER_MS}
+                step={OUTPUT_BUFFER_STEP_MS}
+                onChange={setOutputBufferMs}
               />
             </Flex>
           </Stack>

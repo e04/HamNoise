@@ -7,6 +7,9 @@ import {
 import { WaterfallScope } from "../audio/waterfallScope";
 import {
   INPUT_SOURCES,
+  DEFAULT_OUTPUT_BUFFER_MS,
+  MAX_OUTPUT_BUFFER_MS,
+  MIN_OUTPUT_BUFFER_MS,
   MODEL_OPTIONS,
   dbFromRms,
   meterWidth,
@@ -25,6 +28,10 @@ const isUnitRange = (value: unknown): value is number =>
   typeof value === "number" && value >= 0 && value <= 1;
 const isGainRange = (value: unknown): value is number =>
   typeof value === "number" && value >= 0 && value <= 2;
+const isOutputBufferMs = (value: unknown): value is number =>
+  typeof value === "number" &&
+  value >= MIN_OUTPUT_BUFFER_MS &&
+  value <= MAX_OUTPUT_BUFFER_MS;
 
 const EMPTY_DEVICES: DeviceState = { inputs: [], outputs: [], canSelectOutput: false };
 
@@ -53,6 +60,11 @@ export function useDenoise() {
   const [legacyVoice, setLegacyVoice] = usePersistedState<boolean>("legacyVoice", false, isBoolean);
   const [wet, setWet] = usePersistedState<number>("wet", 1, isUnitRange);
   const [gain, setGain] = usePersistedState<number>("gain", 1, isGainRange);
+  const [outputBufferMs, setOutputBufferMs] = usePersistedState<number>(
+    "outputBufferMs",
+    DEFAULT_OUTPUT_BUFFER_MS,
+    isOutputBufferMs,
+  );
   const effectiveModelId = modelId === 0 && !legacyCw ? 3 : modelId === 2 && legacyVoice ? 1 : modelId;
 
   // Create the engine once. It captures the initial persisted values; later
@@ -82,7 +94,7 @@ export function useDenoise() {
         outputDeviceId,
         inputFile,
         // Denoising is always on; the worklet still expects an `enabled` flag.
-        params: { enabled: true, wet, gain, modelId: effectiveModelId },
+        params: { enabled: true, wet, gain, modelId: effectiveModelId, outputLatencyMs: outputBufferMs },
       },
     );
     engineRef.current = engine;
@@ -105,8 +117,14 @@ export function useDenoise() {
   }, []);
 
   useEffect(() => {
-    engineRef.current?.setParams({ enabled: true, wet, gain, modelId: effectiveModelId });
-  }, [wet, gain, effectiveModelId]);
+    engineRef.current?.setParams({
+      enabled: true,
+      wet,
+      gain,
+      modelId: effectiveModelId,
+      outputLatencyMs: outputBufferMs,
+    });
+  }, [wet, gain, effectiveModelId, outputBufferMs]);
 
   useEffect(() => {
     engineRef.current?.setSource(source);
@@ -158,6 +176,8 @@ export function useDenoise() {
     setWet,
     gain,
     setGain,
+    outputBufferMs,
+    setOutputBufferMs,
     start,
     stop,
     registerInputScope,

@@ -162,7 +162,7 @@ function App() {
                     }}
                   />
                   <Text size="sm" fw={700} c="gray.3">
-                    LEGACY
+                    Use Legacy Model
                   </Text>
                 </Box>
               ) : null}

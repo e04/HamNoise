@@ -27,6 +27,7 @@ export interface EngineCallbacks {
   onRunningChange: (running: boolean) => void;
   onDevices: (devices: DeviceState) => void;
   onMeters: (data: MeterMessage) => void;
+  onInputDeviceUnavailable: () => void;
 }
 
 export interface EngineInitialState {
@@ -260,16 +261,25 @@ export class DenoiseEngine {
   }
 
   private async createInputStream(): Promise<MediaStream> {
-    const inputDeviceId = this.inputDeviceId;
-    return navigator.mediaDevices.getUserMedia({
-      audio: {
-        deviceId: inputDeviceId ? { exact: inputDeviceId } : undefined,
-        echoCancellation: false,
-        noiseSuppression: false,
-        autoGainControl: false,
-        channelCount: 1,
-      },
-    });
+    const audio: MediaTrackConstraints = {
+      echoCancellation: false,
+      noiseSuppression: false,
+      autoGainControl: false,
+      channelCount: 1,
+    };
+    if (!this.inputDeviceId) return navigator.mediaDevices.getUserMedia({ audio });
+    try {
+      return await navigator.mediaDevices.getUserMedia({
+        audio: { ...audio, deviceId: { exact: this.inputDeviceId } },
+      });
+    } catch (error) {
+      // A persisted device id goes stale when the device is unplugged or the
+      // browser rotates ids; fall back to the default input and forget it.
+      if (!(error instanceof DOMException && error.name === "OverconstrainedError")) throw error;
+      this.inputDeviceId = "";
+      this.callbacks.onInputDeviceUnavailable();
+      return navigator.mediaDevices.getUserMedia({ audio });
+    }
   }
 
   private async createFileAudioSource(

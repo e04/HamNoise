@@ -75,6 +75,7 @@ export function useDenoise() {
         onRunningChange: setRunning,
         onDevices: setDevices,
         onInputDeviceUnavailable: () => setInputDeviceId(""),
+        onOutputDeviceUnavailable: () => setOutputDeviceId(""),
         onMeters: (data: MeterMessage) => {
           // The pump runs at display refresh (~60Hz) for a smooth waterfall, but
           // the meter bars only need ~15Hz (the 70ms CSS transition smooths the

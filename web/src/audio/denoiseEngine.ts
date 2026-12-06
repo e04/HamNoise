@@ -28,6 +28,7 @@ export interface EngineCallbacks {
   onDevices: (devices: DeviceState) => void;
   onMeters: (data: MeterMessage) => void;
   onInputDeviceUnavailable: () => void;
+  onOutputDeviceUnavailable: () => void;
 }
 
 export interface EngineInitialState {
@@ -341,7 +342,7 @@ export class DenoiseEngine {
     };
     if (!outputDeviceId || typeof contextWithSink.setSinkId === "function") {
       if (typeof contextWithSink.setSinkId === "function") {
-        await contextWithSink.setSinkId(outputDeviceId);
+        await this.setSinkIdOrDefault((id) => contextWithSink.setSinkId!(id), outputDeviceId);
       }
       this.workletNode.connect(this.audioContext.destination);
       await this.audioContext.resume();
@@ -355,9 +356,24 @@ export class DenoiseEngine {
       setSinkId?: (id: string) => Promise<void>;
     };
     if (typeof monitorWithSink.setSinkId === "function") {
-      await monitorWithSink.setSinkId(outputDeviceId);
+      await this.setSinkIdOrDefault((id) => monitorWithSink.setSinkId!(id), outputDeviceId);
     }
     await this.monitor.play();
+  }
+
+  private async setSinkIdOrDefault(
+    setSinkId: (id: string) => Promise<void>,
+    outputDeviceId: string,
+  ): Promise<void> {
+    try {
+      await setSinkId(outputDeviceId);
+    } catch (error) {
+      // Same as the input: a persisted output id can go stale. Use the default.
+      if (!(error instanceof DOMException && error.name === "NotFoundError")) throw error;
+      this.outputDeviceId = "";
+      this.callbacks.onOutputDeviceUnavailable();
+      await setSinkId("");
+    }
   }
 
   private requestMeters(): void {

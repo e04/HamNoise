@@ -3,7 +3,6 @@ import { ASSET_VERSION, INPUT_SOURCES, type InputSource } from "./const";
 
 export interface DenoiseParams {
   enabled: boolean;
-  wet: number;
   gain: number;
   modelId: number;
   outputLatencyMs: number;
@@ -13,8 +12,9 @@ export interface MeterMessage {
   inputRms: number;
   outputRms: number;
   sampleRate: number;
-  inputScope: Float32Array;
-  outputScope: Float32Array;
+  specBins: number;
+  inputSpecFrames: Uint8Array;
+  outputSpecFrames: Uint8Array;
 }
 
 export interface DeviceState {
@@ -39,16 +39,7 @@ export interface EngineInitialState {
   params: DenoiseParams;
 }
 
-type WasmTarget = "cw" | "voice";
-
-const WASM_FILE_BY_TARGET: Record<WasmTarget, string> = {
-  cw: "denoise-cw.wasm",
-  voice: "denoise-voice.wasm",
-};
-
-function wasmTargetForModelId(modelId: number): WasmTarget {
-  return modelId === 1 || modelId === 2 ? "voice" : "cw";
-}
+const WASM_FILE = "denoise.wasm";
 
 /**
  * Owns the Web Audio graph, the denoise AudioWorklet and the output routing.
@@ -74,8 +65,7 @@ export class DenoiseEngine {
   private workletNode: AudioWorkletNode | null = null;
   private destinationNode: MediaStreamAudioDestinationNode | null = null;
   private meterRaf: number | null = null;
-  private wasmBytesPromises = new Map<WasmTarget, Promise<ArrayBuffer>>();
-  private currentWasmTarget: WasmTarget | null = null;
+  private wasmBytesPromise: Promise<ArrayBuffer> | null = null;
   private audioInputs: MediaDeviceInfo[] = [];
 
   constructor(callbacks: EngineCallbacks, initial: EngineInitialState) {
@@ -117,12 +107,7 @@ export class DenoiseEngine {
   }
 
   setParams(params: DenoiseParams): void {
-    const nextWasmTarget = wasmTargetForModelId(params.modelId);
     this.params = params;
-    if (this.isRunning && this.currentWasmTarget !== null && nextWasmTarget !== this.currentWasmTarget) {
-      void this.restart();
-      return;
-    }
     this.postParams();
   }
 
@@ -157,24 +142,21 @@ export class DenoiseEngine {
     this.workletNode.port.postMessage({
       type: "params",
       enabled: this.params.enabled,
-      wet: this.params.wet,
       gain: this.params.gain,
       modelId: this.params.modelId,
       outputLatencyMs: this.params.outputLatencyMs,
     });
   }
 
-  private loadWasmBytes(target: WasmTarget): Promise<ArrayBuffer> {
-    let promise = this.wasmBytesPromises.get(target);
-    if (!promise) {
-      const url = `${import.meta.env.BASE_URL}${WASM_FILE_BY_TARGET[target]}?v=${ASSET_VERSION}`;
-      promise = fetch(url).then((response) => {
+  private loadWasmBytes(): Promise<ArrayBuffer> {
+    if (!this.wasmBytesPromise) {
+      const url = `${import.meta.env.BASE_URL}${WASM_FILE}?v=${ASSET_VERSION}`;
+      this.wasmBytesPromise = fetch(url).then((response) => {
         if (!response.ok) throw new Error(`WASM load failed: ${response.status}`);
         return response.arrayBuffer();
       });
-      this.wasmBytesPromises.set(target, promise);
     }
-    return promise;
+    return this.wasmBytesPromise;
   }
 
   private fail(error: unknown): void {
@@ -197,10 +179,9 @@ export class DenoiseEngine {
   private async startInternal(): Promise<void> {
     this.stop();
     const inputSource = this.source;
-    const wasmTarget = wasmTargetForModelId(this.params.modelId);
 
     this.audioContext = new AudioContext({ latencyHint: "playback" });
-    const wasmBytes = await this.loadWasmBytes(wasmTarget);
+    const wasmBytes = await this.loadWasmBytes();
     await this.audioContext.audioWorklet.addModule(
       `${import.meta.env.BASE_URL}denoise-worklet.js?v=${ASSET_VERSION}`,
     );
@@ -216,7 +197,6 @@ export class DenoiseEngine {
         outputLatencyMs: this.params.outputLatencyMs,
       },
     });
-    this.currentWasmTarget = wasmTarget;
     this.workletNode.port.onmessage = (event) => this.handleWorkletMessage(event);
 
     // iOS built-in mics capture very quietly; boost them before denoising.
@@ -410,7 +390,6 @@ export class DenoiseEngine {
     this.destinationNode = null;
     this.mediaStream = null;
     this.audioContext = null;
-    this.currentWasmTarget = null;
     this.monitor.srcObject = null;
 
     this.callbacks.onRunningChange(false);

@@ -23,12 +23,6 @@ const SOURCE_ORDER = [
   INPUT_SOURCES.microphone,
   INPUT_SOURCES.audioFile,
 ] as const;
-const WET_LEVELS = [
-  { label: "OFF", value: 0 },
-  { label: "LOW", value: 0.33 },
-  { label: "MID", value: 0.66 },
-  { label: "HIGH", value: 1 },
-] as const;
 
 function deviceOptions(
   devices: readonly MediaDeviceInfo[],
@@ -64,19 +58,6 @@ function nextModelId(modelId: (typeof MODEL_OPTIONS)[number]["value"]) {
   return MODEL_OPTIONS[(currentIndex + 1) % MODEL_OPTIONS.length].value;
 }
 
-function closestWetLevelIndex(wet: number): number {
-  return WET_LEVELS.reduce((bestIndex, level, index) => {
-    const bestDistance = Math.abs(wet - WET_LEVELS[bestIndex].value);
-    const distance = Math.abs(wet - level.value);
-    return distance < bestDistance ? index : bestIndex;
-  }, 0);
-}
-
-function nextWet(wet: number): number {
-  const currentIndex = closestWetLevelIndex(wet);
-  return WET_LEVELS[(currentIndex + 1) % WET_LEVELS.length].value;
-}
-
 function App() {
   const denoise = useDenoise();
   const {
@@ -95,8 +76,8 @@ function App() {
     setOutputDeviceId,
     modelId,
     setModelId,
-    wet,
-    setWet,
+    enabled,
+    setEnabled,
     gain,
     setGain,
     outputBufferMs,
@@ -110,7 +91,6 @@ function App() {
   const isMicrophone = source === INPUT_SOURCES.microphone;
   const isAudioFile = source === INPUT_SOURCES.audioFile;
   const modelLabel = MODEL_OPTIONS.find((option) => option.value === modelId)?.label ?? "CW";
-  const wetLabel = WET_LEVELS[closestWetLevelIndex(wet)].label;
   const canStart = supported && (!isAudioFile || Boolean(inputFileName));
 
   useScreenWakeLock(running);
@@ -160,14 +140,12 @@ function App() {
                 onClick={() => setModelId(nextModelId(modelId))}
               />
               <SquareControlButton
-                title="LEVEL"
-                valueLabel={wetLabel}
-                onClick={() => setWet(nextWet(wet))}
-                color={wetLabel === "OFF" ? undefined : "violet"}
+                title="DENOISE"
+                valueLabel={enabled ? "ON" : "OFF"}
+                onClick={() => setEnabled(!enabled)}
+                color={enabled ? "violet" : undefined}
                 borderStyle={
-                  wetLabel === "OFF"
-                    ? undefined
-                    : "1px solid var(--mantine-color-violet-6)"
+                  enabled ? "1px solid var(--mantine-color-violet-6)" : undefined
                 }
               />
             </Flex>

@@ -24,8 +24,6 @@ const isString = (value: unknown): value is string => typeof value === "string";
 const isModelId = (value: unknown): value is ModelId =>
   MODEL_OPTIONS.some((option) => option.value === value);
 const isBoolean = (value: unknown): value is boolean => typeof value === "boolean";
-const isUnitRange = (value: unknown): value is number =>
-  typeof value === "number" && value >= 0 && value <= 1;
 const isGainRange = (value: unknown): value is number =>
   typeof value === "number" && value >= 0 && value <= 2;
 const isOutputBufferMs = (value: unknown): value is number =>
@@ -56,16 +54,13 @@ export function useDenoise() {
   const [inputDeviceId, setInputDeviceId] = usePersistedState("inputDeviceId", "", isString);
   const [outputDeviceId, setOutputDeviceId] = usePersistedState("outputDeviceId", "", isString);
   const [modelId, setModelId] = usePersistedState<ModelId>("modelId", 0, isModelId);
-  const [legacyCw, setLegacyCw] = usePersistedState<boolean>("legacyCw", false, isBoolean);
-  const [legacyVoice, setLegacyVoice] = usePersistedState<boolean>("legacyVoice", false, isBoolean);
-  const [wet, setWet] = usePersistedState<number>("wet", 1, isUnitRange);
+  const [enabled, setEnabled] = usePersistedState<boolean>("enabled", true, isBoolean);
   const [gain, setGain] = usePersistedState<number>("gain", 1, isGainRange);
   const [outputBufferMs, setOutputBufferMs] = usePersistedState<number>(
     "outputBufferMs",
     DEFAULT_OUTPUT_BUFFER_MS,
     isOutputBufferMs,
   );
-  const effectiveModelId = modelId === 0 && !legacyCw ? 3 : modelId === 2 && legacyVoice ? 1 : modelId;
 
   // Create the engine once. It captures the initial persisted values; later
   // changes are pushed through the sync effects below.
@@ -86,8 +81,8 @@ export function useDenoise() {
             setInputLevel(meterWidth(dbFromRms(data.inputRms)));
             setOutputLevel(meterWidth(dbFromRms(data.outputRms)));
           }
-          inputScopeRef.current?.append(data.inputScope, data.sampleRate);
-          outputScopeRef.current?.append(data.outputScope, data.sampleRate);
+          inputScopeRef.current?.appendSpectrumFrames(data.inputSpecFrames, data.specBins);
+          outputScopeRef.current?.appendSpectrumFrames(data.outputSpecFrames, data.specBins);
         },
       },
       {
@@ -95,8 +90,7 @@ export function useDenoise() {
         inputDeviceId,
         outputDeviceId,
         inputFile,
-        // Denoising is always on; the worklet still expects an `enabled` flag.
-        params: { enabled: true, wet, gain, modelId: effectiveModelId, outputLatencyMs: outputBufferMs },
+        params: { enabled, gain, modelId, outputLatencyMs: outputBufferMs },
       },
     );
     engineRef.current = engine;
@@ -120,13 +114,12 @@ export function useDenoise() {
 
   useEffect(() => {
     engineRef.current?.setParams({
-      enabled: true,
-      wet,
+      enabled,
       gain,
-      modelId: effectiveModelId,
+      modelId,
       outputLatencyMs: outputBufferMs,
     });
-  }, [wet, gain, effectiveModelId, outputBufferMs]);
+  }, [enabled, gain, modelId, outputBufferMs]);
 
   useEffect(() => {
     engineRef.current?.setSource(source);
@@ -170,12 +163,8 @@ export function useDenoise() {
     setOutputDeviceId,
     modelId,
     setModelId,
-    legacyCw,
-    setLegacyCw,
-    legacyVoice,
-    setLegacyVoice,
-    wet,
-    setWet,
+    enabled,
+    setEnabled,
     gain,
     setGain,
     outputBufferMs,

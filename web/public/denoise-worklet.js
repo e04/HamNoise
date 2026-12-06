@@ -1,11 +1,13 @@
-const DOWNSAMPLE_FILTER_RADIUS = 128;
-const UPSAMPLE_FILTER_RADIUS = 16;
+const DOWNSAMPLE_FILTER_RADIUS = 16;
+const UPSAMPLE_FILTER_RADIUS = 8;
+const RESAMPLER_PHASES = 64;
 const RENDER_QUANTUM_SAMPLES = 128;
 const DEFAULT_OUTPUT_LATENCY_MS = 90;
 const MIN_OUTPUT_LATENCY_MS = 15;
-const MAX_OUTPUT_LATENCY_MS = 120;
+const MAX_OUTPUT_LATENCY_MS = 240;
 const OUTPUT_RAMP_SECONDS = 0.03;
 const MODEL_FADE_SECONDS = 0.08;
+const MAX_QUEUED_SPEC_FRAMES = 32;
 
 class Fifo {
   constructor(capacity) {
@@ -45,98 +47,147 @@ class Fifo {
   }
 }
 
-class ScopeBuffer {
-  constructor(capacity) {
-    this.values = new Float32Array(capacity);
-    this.capacity = capacity;
-    this.writeIndex = 0;
-    this.lengthValue = 0;
+class SpectrumQueue {
+  constructor(bins, maxFrames) {
+    this.bins = bins;
+    this.maxFrames = maxFrames;
+    this.data = new Uint8Array(bins * maxFrames);
+    this.count = 0;
   }
 
-  push(value) {
-    this.values[this.writeIndex] = Number.isFinite(value) ? value : 0;
-    this.writeIndex = (this.writeIndex + 1) % this.capacity;
-    if (this.lengthValue < this.capacity) this.lengthValue += 1;
+  pushFloat(specView) {
+    if (this.count >= this.maxFrames) {
+      // Drop oldest frame to keep latency bounded
+      this.data.copyWithin(0, this.bins, this.count * this.bins);
+      this.count -= 1;
+    }
+    const offset = this.count * this.bins;
+    const bins = this.bins;
+    for (let i = 0; i < bins; i += 1) {
+      const v = specView[i];
+      const q = v <= 0 ? 0 : v >= 1 ? 255 : (v * 255 + 0.5) | 0;
+      this.data[offset + i] = q;
+    }
+    this.count += 1;
   }
 
   drain() {
-    const output = new Float32Array(this.lengthValue);
-    const start = (this.writeIndex - this.lengthValue + this.capacity) % this.capacity;
-    const firstCount = Math.min(this.lengthValue, this.capacity - start);
-    output.set(this.values.subarray(start, start + firstCount), 0);
-    if (firstCount < this.lengthValue) {
-      output.set(this.values.subarray(0, this.lengthValue - firstCount), firstCount);
-    }
-    this.clear();
-    return output;
+    const out = this.data.slice(0, this.count * this.bins);
+    this.count = 0;
+    return out;
   }
 
   clear() {
-    this.writeIndex = 0;
-    this.lengthValue = 0;
+    this.count = 0;
   }
 }
 
-class SincResampler {
+// Precomputed polyphase windowed-sinc FIR resampler with zero per-sample trig
+// calls and a fixed Float32Array ring buffer (zero GC pressure).
+class PolyphaseResampler {
   constructor(fromRate, toRate, onSample, radius) {
     this.fromRate = fromRate;
     this.toRate = toRate;
     this.onSample = onSample;
     this.radius = radius;
+    this.taps = radius * 2 + 1;
     this.step = fromRate / toRate;
     this.position = 0;
     this.baseIndex = -radius;
-    this.buffer = new Array(radius).fill(0);
-    this.cutoff = Math.min(fromRate, toRate) * 0.475;
-    this.cutoffNorm = this.cutoff / fromRate;
+
+    // Power-of-two ring buffer large enough for history + render quantum
+    let cap = 256;
+    const minCap = this.taps * 4 + 512;
+    while (cap < minCap) cap <<= 1;
+    this.ringMask = cap - 1;
+    this.ring = new Float32Array(cap);
+    this.totalWritten = radius; // initial leading zeros
+
+    const cutoff = Math.min(fromRate, toRate) * 0.46;
+    const cutoffNorm = cutoff / fromRate;
+
+    this.phases = RESAMPLER_PHASES;
+    this.table = new Float32Array(this.phases * this.taps);
+
+    for (let p = 0; p < this.phases; p += 1) {
+      const frac = p / this.phases;
+      const base = p * this.taps;
+      let weightSum = 0;
+      for (let k = -radius; k <= radius; k += 1) {
+        const distance = frac - k;
+        const absDistance = Math.abs(distance);
+        let weight = 0;
+        if (absDistance <= radius) {
+          const sincArg = 2 * cutoffNorm * distance;
+          const sinc =
+            Math.abs(sincArg) < 1e-8
+              ? 1
+              : Math.sin(Math.PI * sincArg) / (Math.PI * sincArg);
+          const x = absDistance / radius;
+          const win =
+            0.42 +
+            0.5 * Math.cos(Math.PI * x) +
+            0.08 * Math.cos(2 * Math.PI * x);
+          weight = 2 * cutoffNorm * sinc * win;
+        }
+        this.table[base + k + radius] = weight;
+        weightSum += weight;
+      }
+      if (Math.abs(weightSum) > 1e-8) {
+        const inv = 1 / weightSum;
+        for (let i = 0; i < this.taps; i += 1) {
+          this.table[base + i] *= inv;
+        }
+      }
+    }
   }
 
   process(input) {
-    for (let i = 0; i < input.length; i += 1) this.buffer.push(input[i]);
+    const ring = this.ring;
+    const mask = this.ringMask;
+    let written = this.totalWritten;
+    for (let i = 0; i < input.length; i += 1) {
+      ring[written & mask] = input[i];
+      written += 1;
+    }
+    this.totalWritten = written;
 
-    const lastIndex = this.baseIndex + this.buffer.length - 1;
-    while (this.position + this.radius <= lastIndex) {
-      this.onSample(this.sampleAt(this.position));
-      this.position += this.step;
+    const lastIndex = this.baseIndex + written - 1;
+    const radius = this.radius;
+    const taps = this.taps;
+    const phases = this.phases;
+    const table = this.table;
+    const baseIndex = this.baseIndex;
+    const step = this.step;
+    let pos = this.position;
+
+    while (pos + radius <= lastIndex) {
+      const center = Math.floor(pos);
+      const frac = pos - center;
+      let phaseIdx = Math.floor(frac * phases + 0.5);
+      let centerAdj = center;
+      if (phaseIdx >= phases) {
+        phaseIdx = 0;
+        centerAdj += 1;
+      }
+      const coeffBase = phaseIdx * taps;
+      const ringStart = centerAdj - radius - baseIndex;
+      let acc = 0;
+      for (let t = 0; t < taps; t += 1) {
+        acc += ring[(ringStart + t) & mask] * table[coeffBase + t];
+      }
+      this.onSample(acc);
+      pos += step;
     }
 
-    const keepFrom = Math.floor(this.position) - this.radius - 1;
-    const drop = Math.max(0, keepFrom - this.baseIndex);
-    if (drop > 0) {
-      this.buffer.splice(0, drop);
-      this.baseIndex += drop;
-    }
-  }
-
-  sampleAt(position) {
-    const center = Math.floor(position);
-    let acc = 0;
-    let weightSum = 0;
-
-    for (let index = center - this.radius; index <= center + this.radius; index += 1) {
-      const sample = this.buffer[index - this.baseIndex] ?? 0;
-      const distance = position - index;
-      const absDistance = Math.abs(distance);
-      if (absDistance > this.radius) continue;
-
-      const sincArg = 2 * this.cutoffNorm * distance;
-      const sinc = Math.abs(sincArg) < 1e-8
-        ? 1
-        : Math.sin(Math.PI * sincArg) / (Math.PI * sincArg);
-      const x = absDistance / this.radius;
-      const window = 0.42 + (0.5 * Math.cos(Math.PI * x)) + (0.08 * Math.cos(2 * Math.PI * x));
-      const weight = 2 * this.cutoffNorm * sinc * window;
-      acc += sample * weight;
-      weightSum += weight;
-    }
-
-    return Math.abs(weightSum) > 1e-8 ? acc / weightSum : 0;
+    this.position = pos;
   }
 
   reset() {
+    this.ring.fill(0);
     this.position = 0;
     this.baseIndex = -this.radius;
-    this.buffer = new Array(this.radius).fill(0);
+    this.totalWritten = this.radius;
   }
 }
 
@@ -144,7 +195,6 @@ class DenoiseWorklet extends AudioWorkletProcessor {
   constructor(options) {
     super();
     this.enabled = true;
-    this.wet = 1;
     this.gain = 1;
     const initialModelId = Number(options?.processorOptions?.modelId);
     this.modelId = Number.isInteger(initialModelId) ? initialModelId : 0;
@@ -153,37 +203,30 @@ class DenoiseWorklet extends AudioWorkletProcessor {
     this.ready = false;
     this.error = null;
     this.denoiseRate = 9600;
-    this.hopLength = 144;
-    this.inputBins = 129;
+    this.hopLength = 96;
+    this.inputBins = 193;
     this.hopFill = 0;
     this.inputRms = 0;
     this.outputRms = 0;
-    this.gains = new Float32Array(this.inputBins);
     this.inputHop = null;
     this.outputHop = null;
-    this.gainsView = null;
+    this.inSpecView = null;
+    this.outSpecView = null;
     this.resampleInput = new Float32Array(this.hopLength);
     this.outputQueue = new Fifo(Math.max(16384, Math.ceil(sampleRate * 2)));
-    this.scopeOutputQueue = new Fifo(Math.max(16384, Math.ceil(sampleRate * 2)));
     this.dryDelayQueue = new Fifo(16384);
     this.dryDelaySamples = 0;
-    this.downsampler = new SincResampler(
+    this.downsampler = new PolyphaseResampler(
       sampleRate,
       this.denoiseRate,
       (sample) => this.acceptDenoiseSample(sample),
-      DOWNSAMPLE_FILTER_RADIUS
+      DOWNSAMPLE_FILTER_RADIUS,
     );
-    this.upsampler = new SincResampler(
+    this.upsampler = new PolyphaseResampler(
       this.denoiseRate,
       sampleRate,
       (sample) => this.outputQueue.push(sample),
-      UPSAMPLE_FILTER_RADIUS
-    );
-    this.scopeUpsampler = new SincResampler(
-      this.denoiseRate,
-      sampleRate,
-      (sample) => this.scopeOutputQueue.push(sample),
-      UPSAMPLE_FILTER_RADIUS
+      UPSAMPLE_FILTER_RADIUS,
     );
     this.outputPrimed = false;
     this.outputLatencySamples = this.calculateOutputLatencySamples();
@@ -192,9 +235,8 @@ class DenoiseWorklet extends AudioWorkletProcessor {
     this.modelFadeSamples = this.calculateModelFadeSamples();
     this.modelFadeRemaining = this.modelFadeSamples;
     this.lastOutputSample = 0;
-    this.maxScopeSamples = Math.max(4096, Math.ceil(sampleRate * 0.25));
-    this.scopeInput = new ScopeBuffer(this.maxScopeSamples);
-    this.scopeOutput = new ScopeBuffer(this.maxScopeSamples);
+    this.inSpecQueue = new SpectrumQueue(this.inputBins, MAX_QUEUED_SPEC_FRAMES);
+    this.outSpecQueue = new SpectrumQueue(this.inputBins, MAX_QUEUED_SPEC_FRAMES);
     this.wasmBytes = options?.processorOptions?.wasmBytes ?? null;
 
     this.port.onmessage = (event) => this.handleMessage(event.data);
@@ -226,26 +268,21 @@ class DenoiseWorklet extends AudioWorkletProcessor {
 
       this.denoiseRate = this.exports.denoise_web_sample_rate();
       this.refreshWasmViews();
-      this.downsampler = new SincResampler(
+      this.downsampler = new PolyphaseResampler(
         sampleRate,
         this.denoiseRate,
         (sample) => this.acceptDenoiseSample(sample),
-        DOWNSAMPLE_FILTER_RADIUS
+        DOWNSAMPLE_FILTER_RADIUS,
       );
-      this.upsampler = new SincResampler(
+      this.upsampler = new PolyphaseResampler(
         this.denoiseRate,
         sampleRate,
         (sample) => this.outputQueue.push(sample),
-        UPSAMPLE_FILTER_RADIUS
-      );
-      this.scopeUpsampler = new SincResampler(
-        this.denoiseRate,
-        sampleRate,
-        (sample) => this.scopeOutputQueue.push(sample),
-        UPSAMPLE_FILTER_RADIUS
+        UPSAMPLE_FILTER_RADIUS,
       );
       this.outputQueue.clear();
-      this.scopeOutputQueue.clear();
+      this.inSpecQueue.clear();
+      this.outSpecQueue.clear();
       this.resetDryDelay();
       this.outputPrimed = false;
       this.outputLatencySamples = this.calculateOutputLatencySamples();
@@ -264,8 +301,11 @@ class DenoiseWorklet extends AudioWorkletProcessor {
 
   handleMessage(data) {
     if (data.type === "params") {
+      const prevEnabled = this.enabled;
       this.enabled = Boolean(data.enabled);
-      this.wet = Math.max(0, Math.min(1, Number(data.wet)));
+      if (this.enabled && !prevEnabled) {
+        this.startModelFade();
+      }
       this.gain = Math.max(0, Math.min(2, Number(data.gain)));
       this.setOutputLatencyMs(data.outputLatencyMs);
       const nextModelId = Number(data.modelId);
@@ -283,14 +323,20 @@ class DenoiseWorklet extends AudioWorkletProcessor {
         }
       }
     } else if (data.type === "meter") {
-      this.port.postMessage({
-        type: "meter",
-        inputRms: this.inputRms,
-        outputRms: this.outputRms,
-        sampleRate,
-        inputScope: this.scopeInput.drain(),
-        outputScope: this.scopeOutput.drain(),
-      });
+      const inputSpecFrames = this.inSpecQueue.drain();
+      const outputSpecFrames = this.outSpecQueue.drain();
+      this.port.postMessage(
+        {
+          type: "meter",
+          inputRms: this.inputRms,
+          outputRms: this.outputRms,
+          sampleRate,
+          specBins: this.inputBins,
+          inputSpecFrames,
+          outputSpecFrames,
+        },
+        [inputSpecFrames.buffer, outputSpecFrames.buffer],
+      );
     }
   }
 
@@ -313,35 +359,42 @@ class DenoiseWorklet extends AudioWorkletProcessor {
   startModelFade() {
     this.modelFadeSamples = this.calculateModelFadeSamples();
     this.modelFadeRemaining = this.modelFadeSamples;
-    this.gains.fill(0);
   }
 
   refreshWasmViews() {
     this.denoiseRate = this.exports.denoise_web_sample_rate();
     this.hopLength = this.exports.denoise_web_hop_length();
     this.inputBins = this.exports.denoise_web_input_bins();
-    this.gains = new Float32Array(this.inputBins);
     this.resampleInput = new Float32Array(this.hopLength);
+    this.inSpecQueue = new SpectrumQueue(this.inputBins, MAX_QUEUED_SPEC_FRAMES);
+    this.outSpecQueue = new SpectrumQueue(this.inputBins, MAX_QUEUED_SPEC_FRAMES);
 
     const memory = this.exports.memory;
     const inputPtr = this.exports.denoise_web_input_ptr();
     const outputPtr = this.exports.denoise_web_output_ptr();
-    const gainsPtr = this.exports.denoise_web_gains_ptr();
     this.inputHop = new Float32Array(memory.buffer, inputPtr, this.hopLength);
     this.outputHop = new Float32Array(memory.buffer, outputPtr, this.hopLength);
-    this.gainsView = new Float32Array(memory.buffer, gainsPtr, this.inputBins);
+    if (typeof this.exports.denoise_web_in_spec_ptr === "function") {
+      const inSpecPtr = this.exports.denoise_web_in_spec_ptr();
+      const outSpecPtr = this.exports.denoise_web_out_spec_ptr();
+      this.inSpecView = new Float32Array(memory.buffer, inSpecPtr, this.inputBins);
+      this.outSpecView = new Float32Array(memory.buffer, outSpecPtr, this.inputBins);
+    } else {
+      this.inSpecView = null;
+      this.outSpecView = null;
+    }
     this.hopFill = 0;
     this.dryDelaySamples = this.calculateDryDelaySamples();
-    this.dryDelayQueue = new Fifo(Math.max(16384, this.dryDelaySamples + (this.hopLength * 4)));
+    this.dryDelayQueue = new Fifo(Math.max(16384, this.dryDelaySamples + this.hopLength * 4));
     this.resetDryDelay();
   }
 
   resetStreamingState() {
     this.downsampler.reset();
     this.upsampler.reset();
-    this.scopeUpsampler.reset();
     this.outputQueue.clear();
-    this.scopeOutputQueue.clear();
+    this.inSpecQueue.clear();
+    this.outSpecQueue.clear();
     this.resetDryDelay();
     this.outputPrimed = false;
     this.outputLatencySamples = this.calculateOutputLatencySamples();
@@ -370,14 +423,10 @@ class DenoiseWorklet extends AudioWorkletProcessor {
     return delayed;
   }
 
-  appendScopeSample(target, value) {
-    target.push(value);
-  }
-
   calculateOutputLatencySamples() {
     return Math.max(
       RENDER_QUANTUM_SAMPLES * 2,
-      Math.ceil(sampleRate * (this.outputLatencyMs / 1000))
+      Math.ceil(sampleRate * (this.outputLatencyMs / 1000)),
     );
   }
 
@@ -391,7 +440,7 @@ class DenoiseWorklet extends AudioWorkletProcessor {
 
   nextModelFadeGain() {
     if (this.modelFadeRemaining <= 0) return 1;
-    const gain = 1 - (this.modelFadeRemaining / this.modelFadeSamples);
+    const gain = 1 - this.modelFadeRemaining / this.modelFadeSamples;
     this.modelFadeRemaining -= 1;
     return Math.max(0, Math.min(1, gain));
   }
@@ -402,18 +451,21 @@ class DenoiseWorklet extends AudioWorkletProcessor {
     this.hopFill += 1;
     if (this.hopFill < this.hopLength) return;
 
-    const produced = this.exports.denoise_web_process_hop(1);
+    const runDenoise = this.enabled ? 1 : 0;
+    const produced = this.exports.denoise_web_process_hop(runDenoise);
     if (produced >= 0) {
-      this.gains.set(this.gainsView);
+      if (produced > 0 && this.inSpecView && this.outSpecView) {
+        this.inSpecQueue.pushFloat(this.inSpecView);
+        this.outSpecQueue.pushFloat(this.outSpecView);
+      }
       const resampleInput = this.resampleInput;
       for (let i = 0; i < this.hopLength; i += 1) {
         const dry = this.nextDelayedDrySample(this.inputHop[i]);
         const processed = produced ? this.outputHop[i] : 0;
         const modelFade = this.nextModelFadeGain();
-        resampleInput[i] = this.enabled ? dry + (processed - dry) * this.wet * modelFade : dry;
+        resampleInput[i] = this.enabled ? dry + (processed - dry) * modelFade : dry;
       }
       this.upsampler.process(resampleInput);
-      this.scopeUpsampler.process(produced ? this.outputHop : this.inputHop);
     }
     this.hopFill = 0;
   }
@@ -434,7 +486,7 @@ class DenoiseWorklet extends AudioWorkletProcessor {
 
     let value = this.outputQueue.shift();
     if (this.outputRampRemaining > 0) {
-      const ramp = 1 - (this.outputRampRemaining / this.outputRampSamples);
+      const ramp = 1 - this.outputRampRemaining / this.outputRampSamples;
       value *= ramp;
       this.outputRampRemaining -= 1;
     }
@@ -456,7 +508,6 @@ class DenoiseWorklet extends AudioWorkletProcessor {
     for (let i = 0; i < input.length; i += 1) {
       const value = input[i];
       inEnergy += value * value;
-      this.appendScopeSample(this.scopeInput, value);
     }
     this.inputRms = Math.sqrt(inEnergy / input.length);
 
@@ -467,15 +518,9 @@ class DenoiseWorklet extends AudioWorkletProcessor {
       const value = Math.max(-1, Math.min(1, this.nextOutputSample() * this.gain));
       output[i] = value;
       outEnergy += value * value;
-      this.appendScopeSample(this.scopeOutput, this.nextScopeOutputSample());
     }
     this.outputRms = Math.sqrt(outEnergy / output.length);
     return true;
-  }
-
-  nextScopeOutputSample() {
-    if (!this.outputPrimed || this.scopeOutputQueue.length <= 0) return 0;
-    return Math.max(-1, Math.min(1, this.scopeOutputQueue.shift()));
   }
 }
 

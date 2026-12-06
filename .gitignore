@@ -11,7 +11,4 @@ sdkconfig.old
 
 .emscripten-cache
 
-rp2350/board/
-rp2350/*.md
-
 pamphlet/

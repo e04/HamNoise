@@ -1,4 +1,4 @@
-export const ASSET_VERSION = "sr-9600-mptf-q8-unified-v1";
+export const ASSET_VERSION = "sr-9600-mptf-q8-unified-v3";
 export const DISPLAY_MAX_FREQUENCY = 4800;
 export const DEFAULT_OUTPUT_BUFFER_MS = 90;
 export const MIN_OUTPUT_BUFFER_MS = 15;
